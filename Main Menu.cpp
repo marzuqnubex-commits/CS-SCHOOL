@@ -5,6 +5,7 @@
 #include <allegro5/allegro_font.h>
 #include <allegro5/allegro_ttf.h>
 #include <allegro5/allegro_primitives.h>
+#include <allegro5/allegro_image.h>
 
 // Screen size and FPS
 const int SCREEN_W = 800;
@@ -20,13 +21,27 @@ struct Button {
     int height;
 };
 
+struct player {
+    int x;
+    int y;
+    int health;
+    int speed;
+    int width;
+    int height;
+    bool hasWeapon;
+    ALLEGRO_BITMAP *sprite;
+};
+
 // Function prototypes
+void setupplayer(struct player *p);
+void movePlayer(struct player *p, bool keys[]);
+void drawPlayer(struct player *p, ALLEGRO_FONT *font);
 void setupButtons(struct Button menuButtons[]);
 void drawMenu(struct Button menuButtons[], int choice, ALLEGRO_FONT *font);
 void drawControls(ALLEGRO_FONT *font);
 
 int main() {
-    // Initialize Allegro
+    // Initialize Allegro   
     if (!al_init()) {
         printf("Error starting Allegro\n");
         return -1;
@@ -37,6 +52,7 @@ int main() {
     al_init_font_addon();
     al_init_ttf_addon();
     al_init_primitives_addon();
+    al_init_image_addon();
 
     ALLEGRO_DISPLAY *display = al_create_display(SCREEN_W, SCREEN_H);
     ALLEGRO_TIMER *timer = al_create_timer(1.0 / FPS);
@@ -221,4 +237,26 @@ void drawControls(ALLEGRO_FONT *font) {
     al_draw_text(font, al_map_rgb(255, 255, 255), SCREEN_W / 2, 340, ALLEGRO_ALIGN_CENTER, "Left Click - Aim | Right Click - Attack");
 
     al_draw_text(font, al_map_rgb(255, 0, 150), SCREEN_W / 2, 480, ALLEGRO_ALIGN_CENTER, "Press ESC to go back");
+
+}
+
+void setupplayer(struct player *p) {
+    p->x = 400;
+    p->y = 300;
+    p->speed = 4;
+    p->health = 100;
+    p->hasWeapon = false;
+
+    // Load the image
+    p->sprite = al_load_bitmap("detective.png");
+
+    if (p->sprite != NULL) {
+        p->width = al_get_bitmap_width(p->sprite);
+        p->height = al_get_bitmap_height(p->sprite);
+    } else {
+        // Fallback size if the image fails to load
+        printf("Could not load detective.png!\n");
+        p->width = 32;
+        p->height = 32;
+    }
 }
