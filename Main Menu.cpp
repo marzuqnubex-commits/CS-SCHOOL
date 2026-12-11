@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <allegro5/allegro.h>
 #include <allegro5/allegro_primitives.h>
 #include <allegro5/allegro_font.h>
@@ -25,16 +26,20 @@ int board[8][8] = {
 
 ALLEGRO_BITMAP *whiteSprites[7];
 ALLEGRO_BITMAP *blackSprites[7];
+ALLEGRO_BITMAP *whiteAltSprites[7];
+ALLEGRO_BITMAP *blackAltSprites[7];
 
 void resetBoard();
-void saveGame();
-bool loadGame();
+void saveGame(int turn);
+bool loadGame(int *turn);
 void loadPieces();
 void destroyPieces();
 void drawMenu(int choice, ALLEGRO_FONT *font, ALLEGRO_FONT *titleFont);
 void drawRules(ALLEGRO_FONT *font, ALLEGRO_FONT *titleFont);
 void drawAncientBoard();
-void drawPieces(ALLEGRO_FONT *font);
+void drawPieces(ALLEGRO_FONT *font, int turn, int selR, int selC);
+bool isPathClear(int r1, int c1, int r2, int c2);
+bool isValidMove(int r1, int c1, int r2, int c2);
 
 int main() {
     al_init();
@@ -46,12 +51,9 @@ int main() {
     al_init_image_addon();
 
     ALLEGRO_DISPLAY *display = al_create_display(SCREEN_W, SCREEN_H);
-
-    ALLEGRO_FONT *font = al_load_ttf_font("ancient.ttf", 22, 0);
-    if (font == NULL) font = al_create_builtin_font();
-
+    ALLEGRO_FONT *font = al_create_builtin_font();
     ALLEGRO_FONT *titleFont = al_load_ttf_font("ancient.ttf", 48, 0);
-    if (titleFont == NULL) titleFont = al_create_builtin_font();
+    if (titleFont == NULL) titleFont = font;
 
     loadPieces();
 
@@ -61,6 +63,9 @@ int main() {
     int gameState = 0;
     int choice = 0;
     int saveTimer = 0;
+    int turn = 1;
+    int selR = -1;
+    int selC = -1;
     bool done = false;
     bool keyPressed = false;
     bool mousePressed = false;
@@ -72,7 +77,11 @@ int main() {
         if (al_key_down(&keyState, ALLEGRO_KEY_ESCAPE)) {
             if (!keyPressed) {
                 if (gameState == 0) done = true;
-                else gameState = 0;
+                else {
+                    gameState = 0;
+                    selR = -1;
+                    selC = -1;
+                }
                 keyPressed = true;
             }
         } else if (gameState == 0) {
@@ -92,10 +101,17 @@ int main() {
                 if (!keyPressed) {
                     if (choice == 0) {
                         resetBoard();
+                        turn = 1;
+                        selR = -1;
+                        selC = -1;
                         gameState = 1;
                     }
                     if (choice == 1) {
-                        if (loadGame()) gameState = 1;
+                        if (loadGame(&turn)) {
+                            selR = -1;
+                            selC = -1;
+                            gameState = 1;
+                        }
                     }
                     if (choice == 2) gameState = 2;
                     if (choice == 3) done = true;
@@ -116,10 +132,17 @@ int main() {
                 if (!mousePressed && mouseState.x >= 275 && mouseState.x <= 525) {
                     if (mouseState.y >= 210 && mouseState.y <= 260) {
                         resetBoard();
+                        turn = 1;
+                        selR = -1;
+                        selC = -1;
                         gameState = 1;
                     }
                     if (mouseState.y >= 285 && mouseState.y <= 335) {
-                        if (loadGame()) gameState = 1;
+                        if (loadGame(&turn)) {
+                            selR = -1;
+                            selC = -1;
+                            gameState = 1;
+                        }
                     }
                     if (mouseState.y >= 360 && mouseState.y <= 410) gameState = 2;
                     if (mouseState.y >= 435 && mouseState.y <= 485) done = true;
@@ -131,12 +154,55 @@ int main() {
         } else if (gameState == 1) {
             if (al_key_down(&keyState, ALLEGRO_KEY_S)) {
                 if (!keyPressed) {
-                    saveGame();
+                    saveGame(turn);
                     saveTimer = 90;
                     keyPressed = true;
                 }
             } else {
                 keyPressed = false;
+            }
+
+            if (mouseState.buttons & 1) {
+                if (!mousePressed) {
+                    if (mouseState.x >= BOARD_START_X && mouseState.x < BOARD_START_X + 512 &&
+                        mouseState.y >= BOARD_START_Y && mouseState.y < BOARD_START_Y + 512) {
+                        int c = (mouseState.x - BOARD_START_X) / SQUARE_SIZE;
+                        int r = (mouseState.y - BOARD_START_Y) / SQUARE_SIZE;
+
+                        if (turn == -1) {
+                            r = 7 - r;
+                            c = 7 - c;
+                        }
+
+                        if (selR == -1) {
+                            if ((turn == 1 && board[r][c] > 0) || (turn == -1 && board[r][c] < 0)) {
+                                selR = r;
+                                selC = c;
+                            }
+                        } else {
+                            if (r == selR && c == selC) {
+                                selR = -1;
+                                selC = -1;
+                            } else if ((turn == 1 && board[r][c] > 0) || (turn == -1 && board[r][c] < 0)) {
+                                selR = r;
+                                selC = c;
+                            } else if (isValidMove(selR, selC, r, c)) {
+                                board[r][c] = board[selR][selC];
+                                board[selR][selC] = 0;
+
+                                if (board[r][c] == 1 && r == 0) board[r][c] = 5;
+                                if (board[r][c] == -1 && r == 7) board[r][c] = -5;
+
+                                turn = -turn;
+                                selR = -1;
+                                selC = -1;
+                            }
+                        }
+                    }
+                    mousePressed = true;
+                }
+            } else {
+                mousePressed = false;
             }
         } else {
             keyPressed = false;
@@ -146,10 +212,17 @@ int main() {
             drawMenu(choice, font, titleFont);
         } else if (gameState == 1) {
             drawAncientBoard();
-            drawPieces(font);
-            al_draw_text(font, al_map_rgb(200, 160, 60), SCREEN_W / 2, 570, ALLEGRO_ALIGN_CENTER, "Press S to Save   |   ESC for Menu");
+            drawPieces(font, turn, selR, selC);
+
+            if (turn == 1) {
+                al_draw_text(font, al_map_rgb(242, 230, 201), SCREEN_W / 2, 15, ALLEGRO_ALIGN_CENTER, "WHITE'S TURN");
+            } else {
+                al_draw_text(font, al_map_rgb(212, 155, 56), SCREEN_W / 2, 15, ALLEGRO_ALIGN_CENTER, "BLACK'S TURN");
+            }
+
+            al_draw_text(font, al_map_rgb(200, 160, 60), SCREEN_W / 2, 575, ALLEGRO_ALIGN_CENTER, "Press S to Save  |  ESC for Menu");
             if (saveTimer > 0) {
-                al_draw_text(font, al_map_rgb(225, 180, 70), SCREEN_W / 2, 10, ALLEGRO_ALIGN_CENTER, "GAME SAVED!");
+                al_draw_text(font, al_map_rgb(225, 180, 70), SCREEN_W / 2, 560, ALLEGRO_ALIGN_CENTER, "GAME SAVED!");
                 saveTimer--;
             }
         } else if (gameState == 2) {
@@ -161,8 +234,8 @@ int main() {
     }
 
     destroyPieces();
+    if (titleFont != font) al_destroy_font(titleFont);
     al_destroy_font(font);
-    al_destroy_font(titleFont);
     al_destroy_display(display);
 
     return 0;
@@ -187,9 +260,10 @@ void resetBoard() {
     }
 }
 
-void saveGame() {
+void saveGame(int turn) {
     FILE *fp = fopen("savegame.txt", "w");
     if (fp != NULL) {
+        fprintf(fp, "%d\n", turn);
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 fprintf(fp, "%d ", board[r][c]);
@@ -200,12 +274,11 @@ void saveGame() {
     }
 }
 
-bool loadGame() {
+bool loadGame(int *turn) {
     FILE *fp = fopen("savegame.txt", "r");
-    if (fp == NULL) {
-        return false;
-    }
+    if (fp == NULL) return false;
 
+    fscanf(fp, "%d", turn);
     for (int r = 0; r < 8; r++) {
         for (int c = 0; c < 8; c++) {
             fscanf(fp, "%d", &board[r][c]);
@@ -229,30 +302,46 @@ void loadPieces() {
     blackSprites[4] = al_load_bitmap("b_bishop.png");
     blackSprites[5] = al_load_bitmap("b_queen.png");
     blackSprites[6] = al_load_bitmap("b_king.png");
+
+    whiteAltSprites[1] = al_load_bitmap("w_pawn_flip.png");
+    whiteAltSprites[2] = al_load_bitmap("w_rook_flip.png");
+    whiteAltSprites[3] = al_load_bitmap("w_knight_flip.png");
+    whiteAltSprites[4] = al_load_bitmap("w_bishop_flip.png");
+    whiteAltSprites[5] = al_load_bitmap("w_queen_flip.png");
+    whiteAltSprites[6] = al_load_bitmap("w_king_flip.png");
+
+    blackAltSprites[1] = al_load_bitmap("b_pawn_flip.png");
+    blackAltSprites[2] = al_load_bitmap("b_rook_flip.png");
+    blackAltSprites[3] = al_load_bitmap("b_knight_flip.png");
+    blackAltSprites[4] = al_load_bitmap("b_bishop_flip.png");
+    blackAltSprites[5] = al_load_bitmap("b_queen_flip.png");
+    blackAltSprites[6] = al_load_bitmap("b_king_flip.png");
 }
 
 void destroyPieces() {
     for (int i = 1; i <= 6; i++) {
         if (whiteSprites[i] != NULL) al_destroy_bitmap(whiteSprites[i]);
         if (blackSprites[i] != NULL) al_destroy_bitmap(blackSprites[i]);
+        if (whiteAltSprites[i] != NULL) al_destroy_bitmap(whiteAltSprites[i]);
+        if (blackAltSprites[i] != NULL) al_destroy_bitmap(blackAltSprites[i]);
     }
 }
 
 void drawMenu(int choice, ALLEGRO_FONT *font, ALLEGRO_FONT *titleFont) {
     al_clear_to_color(al_map_rgb(24, 18, 14));
     al_draw_rectangle(40, 40, SCREEN_W - 40, SCREEN_H - 40, al_map_rgb(200, 160, 60), 4);
-    al_draw_text(titleFont, al_map_rgb(200, 160, 60), SCREEN_W / 2, 95, ALLEGRO_ALIGN_CENTER, "ANCIENT CHESS");
+    al_draw_text(titleFont, al_map_rgb(200, 160, 60), SCREEN_W / 2, 110, ALLEGRO_ALIGN_CENTER, "ANCIENT CHESS");
 
     char options[4][20] = {"NEW GAME", "LOAD GAME", "RULES", "EXIT"};
     for (int i = 0; i < 4; i++) {
         int y = 210 + (i * 75);
         if (choice == i) {
             al_draw_filled_rectangle(275, y, 525, y + 50, al_map_rgb(200, 160, 60));
-            al_draw_text(font, al_map_rgb(24, 18, 14), SCREEN_W / 2, y + 12, ALLEGRO_ALIGN_CENTER, options[i]);
+            al_draw_text(font, al_map_rgb(24, 18, 14), SCREEN_W / 2, y + 20, ALLEGRO_ALIGN_CENTER, options[i]);
         } else {
             al_draw_filled_rectangle(275, y, 525, y + 50, al_map_rgb(55, 45, 38));
             al_draw_rectangle(275, y, 525, y + 50, al_map_rgb(200, 160, 60), 2);
-            al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, y + 12, ALLEGRO_ALIGN_CENTER, options[i]);
+            al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, y + 20, ALLEGRO_ALIGN_CENTER, options[i]);
         }
     }
 }
@@ -260,22 +349,21 @@ void drawMenu(int choice, ALLEGRO_FONT *font, ALLEGRO_FONT *titleFont) {
 void drawRules(ALLEGRO_FONT *font, ALLEGRO_FONT *titleFont) {
     al_clear_to_color(al_map_rgb(24, 18, 14));
     al_draw_rectangle(40, 40, SCREEN_W - 40, SCREEN_H - 40, al_map_rgb(200, 160, 60), 4);
-    al_draw_text(titleFont, al_map_rgb(200, 160, 60), SCREEN_W / 2, 65, ALLEGRO_ALIGN_CENTER, "GAME RULES");
-    al_draw_text(font, al_map_rgb(200, 160, 60), SCREEN_W / 2, 140, ALLEGRO_ALIGN_CENTER, "GOAL: Checkmate the enemy King. White moves first.");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 175, ALLEGRO_ALIGN_CENTER, "CONTROLS: Click a piece, then click a square to move.");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 230, ALLEGRO_ALIGN_CENTER, "PAWN: Moves forward 1 (or 2 on first move). Captures diagonally.");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 265, ALLEGRO_ALIGN_CENTER, "ROOK: Moves any number of squares straight horizontally or vertically.");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 300, ALLEGRO_ALIGN_CENTER, "KNIGHT: Moves in an L-shape (2 squares one way, 1 square sideways).");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 335, ALLEGRO_ALIGN_CENTER, "BISHOP: Moves any number of squares diagonally.");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 370, ALLEGRO_ALIGN_CENTER, "QUEEN: Moves any number of squares in any direction.");
-    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 405, ALLEGRO_ALIGN_CENTER, "KING: Moves 1 square in any direction. Must stay safe from capture.");
-    al_draw_text(font, al_map_rgb(200, 160, 60), SCREEN_W / 2, 495, ALLEGRO_ALIGN_CENTER, "Press ESC to go back");
+    al_draw_text(titleFont, al_map_rgb(200, 160, 60), SCREEN_W / 2, 80, ALLEGRO_ALIGN_CENTER, "GAME RULES");
+    al_draw_text(font, al_map_rgb(200, 160, 60), SCREEN_W / 2, 150, ALLEGRO_ALIGN_CENTER, "GOAL: Capture the enemy King. White moves first.");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 180, ALLEGRO_ALIGN_CENTER, "CONTROLS: Click a piece, then click a square to move.");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 235, ALLEGRO_ALIGN_CENTER, "PAWN: Forward 1 (or 2 on first move). Captures diagonally.");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 270, ALLEGRO_ALIGN_CENTER, "ROOK: Any number of squares straight.");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 305, ALLEGRO_ALIGN_CENTER, "KNIGHT: L-shape (2 squares one way, 1 square sideways).");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 340, ALLEGRO_ALIGN_CENTER, "BISHOP: Any number of squares diagonally.");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 375, ALLEGRO_ALIGN_CENTER, "QUEEN: Any number of squares in any direction.");
+    al_draw_text(font, al_map_rgb(218, 192, 148), SCREEN_W / 2, 410, ALLEGRO_ALIGN_CENTER, "KING: 1 square in any direction.");
+    al_draw_text(font, al_map_rgb(200, 160, 60), SCREEN_W / 2, 500, ALLEGRO_ALIGN_CENTER, "Press ESC to go back");
 }
 
 void drawAncientBoard() {
-    int boardWidth = SQUARE_SIZE * 8;
-    int rightEdge = BOARD_START_X + boardWidth;
-    int bottomEdge = BOARD_START_Y + boardWidth;
+    int rightEdge = BOARD_START_X + 512;
+    int bottomEdge = BOARD_START_Y + 512;
 
     al_clear_to_color(al_map_rgb(24, 18, 14));
 
@@ -306,42 +394,121 @@ void drawAncientBoard() {
             al_draw_rectangle(x, y, x + SQUARE_SIZE, y + SQUARE_SIZE, al_map_rgb(45, 30, 22), 1);
         }
     }
-
-    al_draw_line(BOARD_START_X - 24, BOARD_START_Y + 120, BOARD_START_X - 10, BOARD_START_Y + 132, al_map_rgb(25, 20, 16), 2);
-    al_draw_line(rightEdge + 24, bottomEdge - 90, rightEdge + 11, bottomEdge - 105, al_map_rgb(25, 20, 16), 2);
 }
 
-void drawPieces(ALLEGRO_FONT *font) {
+void drawPieces(ALLEGRO_FONT *font, int turn, int selR, int selC) {
     char letters[7][2] = {"", "P", "R", "N", "B", "Q", "K"};
 
-    for (int r = 0; r < 8; r++) {
-        for (int c = 0; c < 8; c++) {
-            int piece = board[r][c];
-            int x = BOARD_START_X + (c * SQUARE_SIZE);
-            int y = BOARD_START_Y + (r * SQUARE_SIZE);
+    for (int screenR = 0; screenR < 8; screenR++) {
+        for (int screenC = 0; screenC < 8; screenC++) {
+            int r = screenR;
+            int c = screenC;
+            if (turn == -1) {
+                r = 7 - screenR;
+                c = 7 - screenC;
+            }
 
+            int x = BOARD_START_X + (screenC * SQUARE_SIZE);
+            int y = BOARD_START_Y + (screenR * SQUARE_SIZE);
+
+            if (r == selR && c == selC) {
+                al_draw_rectangle(x + 3, y + 3, x + SQUARE_SIZE - 3, y + SQUARE_SIZE - 3, al_map_rgb(240, 200, 60), 4);
+            }
+
+            int piece = board[r][c];
             if (piece > 0) {
-                if (whiteSprites[piece] != NULL) {
-                    int w = al_get_bitmap_width(whiteSprites[piece]);
-                    int h = al_get_bitmap_height(whiteSprites[piece]);
-                    al_draw_scaled_bitmap(whiteSprites[piece], 0, 0, w, h, x + 4, y + 4, SQUARE_SIZE - 8, SQUARE_SIZE - 8, 0);
+                ALLEGRO_BITMAP *img = whiteSprites[piece];
+                if (turn == -1 && whiteAltSprites[piece] != NULL) img = whiteAltSprites[piece];
+
+                if (img != NULL) {
+                    al_draw_scaled_bitmap(img, 0, 0, al_get_bitmap_width(img), al_get_bitmap_height(img), x + 4, y + 4, SQUARE_SIZE - 8, SQUARE_SIZE - 8, 0);
                 } else {
                     al_draw_filled_circle(x + 32, y + 32, 22, al_map_rgb(242, 230, 201));
                     al_draw_circle(x + 32, y + 32, 22, al_map_rgb(38, 26, 18), 2);
-                    al_draw_text(font, al_map_rgb(38, 26, 18), x + 32, y + 20, ALLEGRO_ALIGN_CENTER, letters[piece]);
+                    al_draw_text(font, al_map_rgb(38, 26, 18), x + 32, y + 28, ALLEGRO_ALIGN_CENTER, letters[piece]);
                 }
             } else if (piece < 0) {
                 int id = -piece;
-                if (blackSprites[id] != NULL) {
-                    int w = al_get_bitmap_width(blackSprites[id]);
-                    int h = al_get_bitmap_height(blackSprites[id]);
-                    al_draw_scaled_bitmap(blackSprites[id], 0, 0, w, h, x + 4, y + 4, SQUARE_SIZE - 8, SQUARE_SIZE - 8, 0);
+                ALLEGRO_BITMAP *img = blackSprites[id];
+                if (turn == -1 && blackAltSprites[id] != NULL) img = blackAltSprites[id];
+
+                if (img != NULL) {
+                    al_draw_scaled_bitmap(img, 0, 0, al_get_bitmap_width(img), al_get_bitmap_height(img), x + 4, y + 4, SQUARE_SIZE - 8, SQUARE_SIZE - 8, 0);
                 } else {
                     al_draw_filled_circle(x + 32, y + 32, 22, al_map_rgb(43, 40, 48));
                     al_draw_circle(x + 32, y + 32, 22, al_map_rgb(212, 155, 56), 2);
-                    al_draw_text(font, al_map_rgb(212, 155, 56), x + 32, y + 20, ALLEGRO_ALIGN_CENTER, letters[id]);
+                    al_draw_text(font, al_map_rgb(212, 155, 56), x + 32, y + 28, ALLEGRO_ALIGN_CENTER, letters[id]);
                 }
             }
         }
     }
+}
+
+bool isPathClear(int r1, int c1, int r2, int c2) {
+    int stepR = 0;
+    int stepC = 0;
+    if (r2 > r1) stepR = 1;
+    if (r2 < r1) stepR = -1;
+    if (c2 > c1) stepC = 1;
+    if (c2 < c1) stepC = -1;
+
+    int currR = r1 + stepR;
+    int currC = c1 + stepC;
+    while (currR != r2 || currC != c2) {
+        if (board[currR][currC] != 0) return false;
+        currR += stepR;
+        currC += stepC;
+    }
+    return true;
+}
+
+bool isValidMove(int r1, int c1, int r2, int c2) {
+    int piece = board[r1][c1];
+    int target = board[r2][c2];
+    int dr = r2 - r1;
+    int dc = c2 - c1;
+    int absR = abs(dr);
+    int absC = abs(dc);
+
+    if (piece == 1) {
+        if (dc == 0 && target == 0) {
+            if (dr == -1) return true;
+            if (r1 == 6 && dr == -2 && board[5][c1] == 0) return true;
+        }
+        if (absC == 1 && dr == -1 && target < 0) return true;
+        return false;
+    }
+
+    if (piece == -1) {
+        if (dc == 0 && target == 0) {
+            if (dr == 1) return true;
+            if (r1 == 1 && dr == 2 && board[2][c1] == 0) return true;
+        }
+        if (absC == 1 && dr == 1 && target > 0) return true;
+        return false;
+    }
+
+    int type = abs(piece);
+    if (type == 2) {
+        if (dr == 0 || dc == 0) return isPathClear(r1, c1, r2, c2);
+        return false;
+    }
+    if (type == 3) {
+        if ((absR == 2 && absC == 1) || (absR == 1 && absC == 2)) return true;
+        return false;
+    }
+    if (type == 4) {
+        if (absR == absC) return isPathClear(r1, c1, r2, c2);
+        return false;
+    }
+    if (type == 5) {
+        if (dr == 0 || dc == 0 || absR == absC) return isPathClear(r1, c1, r2, c2);
+        return false;
+    }
+    if (type == 6) {
+        if (absR <= 1 && absC <= 1) return true;
+        return false;
+    }
+
+    return false;
 }
