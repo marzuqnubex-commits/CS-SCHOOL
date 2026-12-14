@@ -289,12 +289,12 @@ bool loadGame(int *turn) {
 }
 
 void loadPieces() {
-    whiteSprites[1] = al_load_bitmap("w_pawn.png");
-    whiteSprites[2] = al_load_bitmap("w_rook.png");
-    whiteSprites[3] = al_load_bitmap("w_knight.png");
-    whiteSprites[4] = al_load_bitmap("w_bishop.png");
-    whiteSprites[5] = al_load_bitmap("w_queen.png");
-    whiteSprites[6] = al_load_bitmap("w_king.png");
+    whiteSprites[1] = al_load_bitmap("w_pawn_flip.png");
+    whiteSprites[2] = al_load_bitmap("w_rook_flip.png");
+    whiteSprites[3] = al_load_bitmap("w_knight_flip.png");
+    whiteSprites[4] = al_load_bitmap("w_bishop_flip.png");
+    whiteSprites[5] = al_load_bitmap("w_queen_flip.png");
+    whiteSprites[6] = al_load_bitmap("w_king_flip.png");
 
     blackSprites[1] = al_load_bitmap("b_pawn.png");
     blackSprites[2] = al_load_bitmap("b_rook.png");
@@ -303,12 +303,12 @@ void loadPieces() {
     blackSprites[5] = al_load_bitmap("b_queen.png");
     blackSprites[6] = al_load_bitmap("b_king.png");
 
-    whiteAltSprites[1] = al_load_bitmap("w_pawn_flip.png");
-    whiteAltSprites[2] = al_load_bitmap("w_rook_flip.png");
-    whiteAltSprites[3] = al_load_bitmap("w_knight_flip.png");
-    whiteAltSprites[4] = al_load_bitmap("w_bishop_flip.png");
-    whiteAltSprites[5] = al_load_bitmap("w_queen_flip.png");
-    whiteAltSprites[6] = al_load_bitmap("w_king_flip.png");
+    whiteAltSprites[1] = al_load_bitmap("w_pawn.png");
+    whiteAltSprites[2] = al_load_bitmap("w_rook.png");
+    whiteAltSprites[3] = al_load_bitmap("w_knight.png");
+    whiteAltSprites[4] = al_load_bitmap("w_bishop.png");
+    whiteAltSprites[5] = al_load_bitmap("w_queen.png");
+    whiteAltSprites[6] = al_load_bitmap("w_king.png");
 
     blackAltSprites[1] = al_load_bitmap("b_pawn_flip.png");
     blackAltSprites[2] = al_load_bitmap("b_rook_flip.png");
