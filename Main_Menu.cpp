@@ -13,17 +13,25 @@ const int SQUARE_SIZE = 64;
 const int BOARD_START_X = 144;
 const int BOARD_START_Y = 44;
 
-// positive = white, negative = black
-// 1=pawn, 2=rook, 3=knight, 4=bishop, 5=queen, 6=king
-int chessBoard[8][8] = {
-    {-2, -3, -4, -5, -6, -4, -3, -2},
-    {-1, -1, -1, -1, -1, -1, -1, -1},
-    { 0,  0,  0,  0,  0,  0,  0,  0},
-    { 0,  0,  0,  0,  0,  0,  0,  0},
-    { 0,  0,  0,  0,  0,  0,  0,  0},
-    { 0,  0,  0,  0,  0,  0,  0,  0},
-    { 1,  1,  1,  1,  1,  1,  1,  1},
-    { 2,  3,  4,  5,  6,  4,  3,  2}
+// Structs to organize game data cleanly
+struct Square {
+    int row;
+    int col;
+};
+
+struct Piece {
+    int type;       // 0=empty, 1=pawn, 2=rook, 3=knight, 4=bishop, 5=queen, 6=king
+    int color;      // 0=none, 1=white, -1=black
+    bool hasMoved;  // used for pawn double-step and castling
+};
+
+struct GameData {
+    struct Piece board[8][8];
+    int playerTurn;         // 1 = white, -1 = black
+    int gameState;          // 0 = menu, 1 = playing, 2 = rules
+    int winner;             // 0 = playing, 1 = white, -1 = black, 2 = draw
+    struct Square selected; // currently clicked square (-1, -1 if none)
+    struct Square enPassant;// square behind a pawn that just jumped 2 spaces
 };
 
 ALLEGRO_BITMAP *whitePieceImages[7];
@@ -31,17 +39,20 @@ ALLEGRO_BITMAP *blackPieceImages[7];
 ALLEGRO_BITMAP *whiteFlippedImages[7];
 ALLEGRO_BITMAP *blackFlippedImages[7];
 
-void resetBoard();
-void saveGame(int playerTurn);
-bool loadGame(int *playerTurn);
+void resetBoard(struct GameData *game);
+void saveGame(struct GameData *game);
+bool loadGame(struct GameData *game);
 void loadPieceImages();
 void destroyPieceImages();
 void drawMenu(int menuSelection, ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont);
 void drawRules(ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont);
 void drawAncientBoard();
-void drawPieces(ALLEGRO_FONT *gameFont, int playerTurn, int selectedRow, int selectedCol);
-bool isPathClear(int startRow, int startCol, int targetRow, int targetCol);
-bool isValidMove(int startRow, int startCol, int targetRow, int targetCol);
+void drawPieces(struct GameData *game, ALLEGRO_FONT *gameFont);
+bool isPathClear(struct GameData *game, struct Square start, struct Square target);
+bool isValidPieceMove(struct GameData *game, struct Square start, struct Square target);
+bool isKingInCheck(struct GameData *game, int kingColor);
+bool isLegalMove(struct GameData *game, struct Square start, struct Square target);
+bool hasAnyLegalMoves(struct GameData *game, int playerColor);
 
 int main() {
     al_init();
@@ -62,13 +73,12 @@ int main() {
     ALLEGRO_KEYBOARD_STATE keyboardState;
     ALLEGRO_MOUSE_STATE mouseState;
 
-    // 0 = menu, 1 = game, 2 = rules
-    int gameState = 0;
+    struct GameData game;
+    resetBoard(&game);
+    game.gameState = 0;
+
     int menuSelection = 0;
     int saveMessageTimer = 0;
-    int playerTurn = 1; // 1 = white, -1 = black
-    int selectedRow = -1;
-    int selectedCol = -1;
     bool exitGame = false;
     bool keyPressed = false;
     bool mouseClicked = false;
@@ -79,16 +89,17 @@ int main() {
 
         if (al_key_down(&keyboardState, ALLEGRO_KEY_ESCAPE)) {
             if (!keyPressed) {
-                if (gameState == 0) {
+                if (game.gameState == 0) {
                     exitGame = true;
                 } else {
-                    gameState = 0;
-                    selectedRow = -1;
-                    selectedCol = -1;
+                    game.gameState = 0;
+                    game.selected.row = -1;
+                    game.selected.col = -1;
                 }
                 keyPressed = true;
             }
-        } else if (gameState == 0) {
+        } else if (game.gameState == 0) {
+            // Keyboard menu navigation
             if (al_key_down(&keyboardState, ALLEGRO_KEY_UP) || al_key_down(&keyboardState, ALLEGRO_KEY_W)) {
                 if (!keyPressed) {
                     menuSelection--;
@@ -104,20 +115,15 @@ int main() {
             } else if (al_key_down(&keyboardState, ALLEGRO_KEY_ENTER)) {
                 if (!keyPressed) {
                     if (menuSelection == 0) {
-                        resetBoard();
-                        playerTurn = 1;
-                        selectedRow = -1;
-                        selectedCol = -1;
-                        gameState = 1;
+                        resetBoard(&game);
+                        game.gameState = 1;
                     }
                     if (menuSelection == 1) {
-                        if (loadGame(&playerTurn)) {
-                            selectedRow = -1;
-                            selectedCol = -1;
-                            gameState = 1;
+                        if (loadGame(&game)) {
+                            game.gameState = 1;
                         }
                     }
-                    if (menuSelection == 2) gameState = 2;
+                    if (menuSelection == 2) game.gameState = 2;
                     if (menuSelection == 3) exitGame = true;
                     keyPressed = true;
                 }
@@ -125,6 +131,7 @@ int main() {
                 keyPressed = false;
             }
 
+            // Mouse hover and click on menu buttons
             if (mouseState.x >= 275 && mouseState.x <= 525) {
                 if (mouseState.y >= 210 && mouseState.y <= 260) menuSelection = 0;
                 if (mouseState.y >= 285 && mouseState.y <= 335) menuSelection = 1;
@@ -135,30 +142,26 @@ int main() {
             if (mouseState.buttons & 1) {
                 if (!mouseClicked && mouseState.x >= 275 && mouseState.x <= 525) {
                     if (mouseState.y >= 210 && mouseState.y <= 260) {
-                        resetBoard();
-                        playerTurn = 1;
-                        selectedRow = -1;
-                        selectedCol = -1;
-                        gameState = 1;
+                        resetBoard(&game);
+                        game.gameState = 1;
                     }
                     if (mouseState.y >= 285 && mouseState.y <= 335) {
-                        if (loadGame(&playerTurn)) {
-                            selectedRow = -1;
-                            selectedCol = -1;
-                            gameState = 1;
+                        if (loadGame(&game)) {
+                            game.gameState = 1;
                         }
                     }
-                    if (mouseState.y >= 360 && mouseState.y <= 410) gameState = 2;
+                    if (mouseState.y >= 360 && mouseState.y <= 410) game.gameState = 2;
                     if (mouseState.y >= 435 && mouseState.y <= 485) exitGame = true;
                     mouseClicked = true;
                 }
             } else {
                 mouseClicked = false;
             }
-        } else if (gameState == 1) {
+        } else if (game.gameState == 1) {
+            // Save game with S key
             if (al_key_down(&keyboardState, ALLEGRO_KEY_S)) {
                 if (!keyPressed) {
-                    saveGame(playerTurn);
+                    saveGame(&game);
                     saveMessageTimer = 90;
                     keyPressed = true;
                 }
@@ -166,49 +169,90 @@ int main() {
                 keyPressed = false;
             }
 
-            if (mouseState.buttons & 1) {
+            // Board clicks
+            if (game.winner == 0 && (mouseState.buttons & 1)) {
                 if (!mouseClicked) {
                     if (mouseState.x >= BOARD_START_X && mouseState.x < BOARD_START_X + 512 &&
                         mouseState.y >= BOARD_START_Y && mouseState.y < BOARD_START_Y + 512) {
                         
-                        int clickedCol = (mouseState.x - BOARD_START_X) / SQUARE_SIZE;
-                        int clickedRow = (mouseState.y - BOARD_START_Y) / SQUARE_SIZE;
+                        struct Square clicked;
+                        clicked.col = (mouseState.x - BOARD_START_X) / SQUARE_SIZE;
+                        clicked.row = (mouseState.y - BOARD_START_Y) / SQUARE_SIZE;
 
-                        // flip board coordinates when it is black's turn
-                        if (playerTurn == -1) {
-                            clickedRow = 7 - clickedRow;
-                            clickedCol = 7 - clickedCol;
+                        // Flip coordinates during black's turn
+                        if (game.playerTurn == -1) {
+                            clicked.row = 7 - clicked.row;
+                            clicked.col = 7 - clicked.col;
                         }
 
-                        if (selectedRow == -1) {
-                            if ((playerTurn == 1 && chessBoard[clickedRow][clickedCol] > 0) ||
-                                (playerTurn == -1 && chessBoard[clickedRow][clickedCol] < 0)) {
-                                selectedRow = clickedRow;
-                                selectedCol = clickedCol;
+                        if (game.selected.row == -1) {
+                            if (game.board[clicked.row][clicked.col].color == game.playerTurn) {
+                                game.selected = clicked;
                             }
                         } else {
-                            if (clickedRow == selectedRow && clickedCol == selectedCol) {
-                                selectedRow = -1;
-                                selectedCol = -1;
-                            } else if ((playerTurn == 1 && chessBoard[clickedRow][clickedCol] > 0) ||
-                                       (playerTurn == -1 && chessBoard[clickedRow][clickedCol] < 0)) {
-                                selectedRow = clickedRow;
-                                selectedCol = clickedCol;
-                            } else if (isValidMove(selectedRow, selectedCol, clickedRow, clickedCol)) {
-                                chessBoard[clickedRow][clickedCol] = chessBoard[selectedRow][selectedCol];
-                                chessBoard[selectedRow][selectedCol] = 0;
+                            if (clicked.row == game.selected.row && clicked.col == game.selected.col) {
+                                game.selected.row = -1;
+                                game.selected.col = -1;
+                            } else if (game.board[clicked.row][clicked.col].color == game.playerTurn) {
+                                game.selected = clicked;
+                            } else if (isLegalMove(&game, game.selected, clicked)) {
+                                struct Piece movingPiece = game.board[game.selected.row][game.selected.col];
 
-                                // pawn promotion
-                                if (chessBoard[clickedRow][clickedCol] == 1 && clickedRow == 0) {
-                                    chessBoard[clickedRow][clickedCol] = 5;
-                                }
-                                if (chessBoard[clickedRow][clickedCol] == -1 && clickedRow == 7) {
-                                    chessBoard[clickedRow][clickedCol] = -5;
+                                // En passant capture removes the pawn beside us
+                                if (movingPiece.type == 1 && clicked.row == game.enPassant.row && clicked.col == game.enPassant.col) {
+                                    game.board[game.selected.row][clicked.col].type = 0;
+                                    game.board[game.selected.row][clicked.col].color = 0;
                                 }
 
-                                playerTurn = -playerTurn;
-                                selectedRow = -1;
-                                selectedCol = -1;
+                                // Castling slides the corner rook beside the king
+                                if (movingPiece.type == 6 && abs(clicked.col - game.selected.col) == 2) {
+                                    if (clicked.col == 6) {
+                                        game.board[game.selected.row][5] = game.board[game.selected.row][7];
+                                        game.board[game.selected.row][5].hasMoved = true;
+                                        game.board[game.selected.row][7].type = 0;
+                                        game.board[game.selected.row][7].color = 0;
+                                    } else if (clicked.col == 2) {
+                                        game.board[game.selected.row][3] = game.board[game.selected.row][0];
+                                        game.board[game.selected.row][3].hasMoved = true;
+                                        game.board[game.selected.row][0].type = 0;
+                                        game.board[game.selected.row][0].color = 0;
+                                    }
+                                }
+
+                                // Move piece and mark it as having moved
+                                movingPiece.hasMoved = true;
+                                game.board[clicked.row][clicked.col] = movingPiece;
+                                game.board[game.selected.row][game.selected.col].type = 0;
+                                game.board[game.selected.row][game.selected.col].color = 0;
+                                game.board[game.selected.row][game.selected.col].hasMoved = false;
+
+                                // Record en passant square if pawn jumped 2 spaces
+                                if (movingPiece.type == 1 && abs(clicked.row - game.selected.row) == 2) {
+                                    game.enPassant.row = (game.selected.row + clicked.row) / 2;
+                                    game.enPassant.col = game.selected.col;
+                                } else {
+                                    game.enPassant.row = -1;
+                                    game.enPassant.col = -1;
+                                }
+
+                                // Promote pawn to queen at the opposite end
+                                if (movingPiece.type == 1 && (clicked.row == 0 || clicked.row == 7)) {
+                                    game.board[clicked.row][clicked.col].type = 5;
+                                }
+
+                                // Switch turn and clear selection
+                                game.playerTurn = -game.playerTurn;
+                                game.selected.row = -1;
+                                game.selected.col = -1;
+
+                                // Check for checkmate or stalemate
+                                if (!hasAnyLegalMoves(&game, game.playerTurn)) {
+                                    if (isKingInCheck(&game, game.playerTurn)) {
+                                        game.winner = -game.playerTurn;
+                                    } else {
+                                        game.winner = 2;
+                                    }
+                                }
                             }
                         }
                     }
@@ -221,16 +265,31 @@ int main() {
             keyPressed = false;
         }
 
-        if (gameState == 0) {
+        // Drawing
+        if (game.gameState == 0) {
             drawMenu(menuSelection, gameFont, titleFont);
-        } else if (gameState == 1) {
+        } else if (game.gameState == 1) {
             drawAncientBoard();
-            drawPieces(gameFont, playerTurn, selectedRow, selectedCol);
+            drawPieces(&game, gameFont);
 
-            if (playerTurn == 1) {
-                al_draw_text(gameFont, al_map_rgb(242, 230, 201), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "WHITE'S TURN");
+            if (game.winner == 1) {
+                al_draw_text(gameFont, al_map_rgb(240, 200, 60), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "CHECKMATE! WHITE WINS!");
+            } else if (game.winner == -1) {
+                al_draw_text(gameFont, al_map_rgb(240, 200, 60), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "CHECKMATE! BLACK WINS!");
+            } else if (game.winner == 2) {
+                al_draw_text(gameFont, al_map_rgb(240, 200, 60), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "STALEMATE! DRAW GAME!");
+            } else if (game.playerTurn == 1) {
+                if (isKingInCheck(&game, 1)) {
+                    al_draw_text(gameFont, al_map_rgb(255, 90, 90), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "WHITE'S TURN - CHECK!");
+                } else {
+                    al_draw_text(gameFont, al_map_rgb(242, 230, 201), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "WHITE'S TURN");
+                }
             } else {
-                al_draw_text(gameFont, al_map_rgb(212, 155, 56), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "BLACK'S TURN");
+                if (isKingInCheck(&game, -1)) {
+                    al_draw_text(gameFont, al_map_rgb(255, 90, 90), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "BLACK'S TURN - CHECK!");
+                } else {
+                    al_draw_text(gameFont, al_map_rgb(212, 155, 56), SCREEN_WIDTH / 2, 15, ALLEGRO_ALIGN_CENTER, "BLACK'S TURN");
+                }
             }
 
             al_draw_text(gameFont, al_map_rgb(200, 160, 60), SCREEN_WIDTH / 2, 575, ALLEGRO_ALIGN_CENTER, "Press S to Save  |  ESC for Menu");
@@ -238,7 +297,7 @@ int main() {
                 al_draw_text(gameFont, al_map_rgb(225, 180, 70), SCREEN_WIDTH / 2, 560, ALLEGRO_ALIGN_CENTER, "GAME SAVED!");
                 saveMessageTimer--;
             }
-        } else if (gameState == 2) {
+        } else if (game.gameState == 2) {
             drawRules(gameFont, titleFont);
         }
 
@@ -254,32 +313,48 @@ int main() {
     return 0;
 }
 
-void resetBoard() {
-    int startingBoard[8][8] = {
-        {-2, -3, -4, -5, -6, -4, -3, -2},
-        {-1, -1, -1, -1, -1, -1, -1, -1},
-        { 0,  0,  0,  0,  0,  0,  0,  0},
-        { 0,  0,  0,  0,  0,  0,  0,  0},
-        { 0,  0,  0,  0,  0,  0,  0,  0},
-        { 0,  0,  0,  0,  0,  0,  0,  0},
-        { 1,  1,  1,  1,  1,  1,  1,  1},
-        { 2,  3,  4,  5,  6,  4,  3,  2}
-    };
+void resetBoard(struct GameData *game) {
+    int backRow[8] = {2, 3, 4, 5, 6, 4, 3, 2};
 
     for (int row = 0; row < 8; row++) {
         for (int col = 0; col < 8; col++) {
-            chessBoard[row][col] = startingBoard[row][col];
+            game->board[row][col].type = 0;
+            game->board[row][col].color = 0;
+            game->board[row][col].hasMoved = false;
+
+            if (row == 0) {
+                game->board[row][col].type = backRow[col];
+                game->board[row][col].color = -1;
+            } else if (row == 1) {
+                game->board[row][col].type = 1;
+                game->board[row][col].color = -1;
+            } else if (row == 6) {
+                game->board[row][col].type = 1;
+                game->board[row][col].color = 1;
+            } else if (row == 7) {
+                game->board[row][col].type = backRow[col];
+                game->board[row][col].color = 1;
+            }
         }
     }
+
+    game->playerTurn = 1;
+    game->winner = 0;
+    game->selected.row = -1;
+    game->selected.col = -1;
+    game->enPassant.row = -1;
+    game->enPassant.col = -1;
 }
 
-void saveGame(int playerTurn) {
+void saveGame(struct GameData *game) {
     FILE *saveFile = fopen("savegame.txt", "w");
     if (saveFile != NULL) {
-        fprintf(saveFile, "%d\n", playerTurn);
+        fprintf(saveFile, "%d %d %d %d\n", game->playerTurn, game->winner, game->enPassant.row, game->enPassant.col);
+
         for (int row = 0; row < 8; row++) {
             for (int col = 0; col < 8; col++) {
-                fprintf(saveFile, "%d ", chessBoard[row][col]);
+                int movedFlag = game->board[row][col].hasMoved ? 1 : 0;
+                fprintf(saveFile, "%d %d %d ", game->board[row][col].type, game->board[row][col].color, movedFlag);
             }
             fprintf(saveFile, "\n");
         }
@@ -287,16 +362,22 @@ void saveGame(int playerTurn) {
     }
 }
 
-bool loadGame(int *playerTurn) {
+bool loadGame(struct GameData *game) {
     FILE *saveFile = fopen("savegame.txt", "r");
     if (saveFile == NULL) return false;
 
-    fscanf(saveFile, "%d", playerTurn);
+    fscanf(saveFile, "%d %d %d %d", &game->playerTurn, &game->winner, &game->enPassant.row, &game->enPassant.col);
+
     for (int row = 0; row < 8; row++) {
         for (int col = 0; col < 8; col++) {
-            fscanf(saveFile, "%d", &chessBoard[row][col]);
+            int movedFlag;
+            fscanf(saveFile, "%d %d %d", &game->board[row][col].type, &game->board[row][col].color, &movedFlag);
+            game->board[row][col].hasMoved = (movedFlag == 1);
         }
     }
+
+    game->selected.row = -1;
+    game->selected.col = -1;
     fclose(saveFile);
     return true;
 }
@@ -363,14 +444,14 @@ void drawRules(ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont) {
     al_clear_to_color(al_map_rgb(24, 18, 14));
     al_draw_rectangle(40, 40, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 40, al_map_rgb(200, 160, 60), 4);
     al_draw_text(titleFont, al_map_rgb(200, 160, 60), SCREEN_WIDTH / 2, 80, ALLEGRO_ALIGN_CENTER, "GAME RULES");
-    al_draw_text(gameFont, al_map_rgb(200, 160, 60), SCREEN_WIDTH / 2, 150, ALLEGRO_ALIGN_CENTER, "GOAL: Capture the enemy King. White moves first.");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 180, ALLEGRO_ALIGN_CENTER, "CONTROLS: Click a piece, then click a square to move.");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 235, ALLEGRO_ALIGN_CENTER, "PAWN: Forward 1 (or 2 on first move). Captures diagonally.");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 270, ALLEGRO_ALIGN_CENTER, "ROOK: Any number of squares straight.");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 305, ALLEGRO_ALIGN_CENTER, "KNIGHT: L-shape (2 squares one way, 1 square sideways).");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 340, ALLEGRO_ALIGN_CENTER, "BISHOP: Any number of squares diagonally.");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 375, ALLEGRO_ALIGN_CENTER, "QUEEN: Any number of squares in any direction.");
-    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 410, ALLEGRO_ALIGN_CENTER, "KING: 1 square in any direction.");
+    al_draw_text(gameFont, al_map_rgb(200, 160, 60), SCREEN_WIDTH / 2, 145, ALLEGRO_ALIGN_CENTER, "GOAL: Checkmate the enemy King. White moves first.");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 175, ALLEGRO_ALIGN_CENTER, "CONTROLS: Click a piece, then click a square to move.");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 225, ALLEGRO_ALIGN_CENTER, "PAWN: Forward 1 (or 2 on start). Diagonal capture & en passant.");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 260, ALLEGRO_ALIGN_CENTER, "ROOK: Any number of squares straight.");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 295, ALLEGRO_ALIGN_CENTER, "KNIGHT: L-shape (2 squares one way, 1 square sideways).");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 330, ALLEGRO_ALIGN_CENTER, "BISHOP: Any number of squares diagonally.");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 365, ALLEGRO_ALIGN_CENTER, "QUEEN: Any number of squares in any direction.");
+    al_draw_text(gameFont, al_map_rgb(218, 192, 148), SCREEN_WIDTH / 2, 400, ALLEGRO_ALIGN_CENTER, "KING: 1 square any direction, or castle 2 squares toward rook.");
     al_draw_text(gameFont, al_map_rgb(200, 160, 60), SCREEN_WIDTH / 2, 500, ALLEGRO_ALIGN_CENTER, "Press ESC to go back");
 }
 
@@ -408,7 +489,7 @@ void drawAncientBoard() {
     }
 }
 
-void drawPieces(ALLEGRO_FONT *gameFont, int playerTurn, int selectedRow, int selectedCol) {
+void drawPieces(struct GameData *game, ALLEGRO_FONT *gameFont) {
     char pieceLetters[7][2] = {"", "P", "R", "N", "B", "Q", "K"};
 
     for (int screenRow = 0; screenRow < 8; screenRow++) {
@@ -416,7 +497,7 @@ void drawPieces(ALLEGRO_FONT *gameFont, int playerTurn, int selectedRow, int sel
             int boardRow = screenRow;
             int boardCol = screenCol;
 
-            if (playerTurn == -1) {
+            if (game->playerTurn == -1) {
                 boardRow = 7 - screenRow;
                 boardCol = 7 - screenCol;
             }
@@ -424,16 +505,16 @@ void drawPieces(ALLEGRO_FONT *gameFont, int playerTurn, int selectedRow, int sel
             int squareX = BOARD_START_X + (screenCol * SQUARE_SIZE);
             int squareY = BOARD_START_Y + (screenRow * SQUARE_SIZE);
 
-            if (boardRow == selectedRow && boardCol == selectedCol) {
+            if (boardRow == game->selected.row && boardCol == game->selected.col) {
                 al_draw_rectangle(squareX + 3, squareY + 3, squareX + SQUARE_SIZE - 3, squareY + SQUARE_SIZE - 3, al_map_rgb(240, 200, 60), 4);
             }
 
-            int pieceValue = chessBoard[boardRow][boardCol];
+            struct Piece currentPiece = game->board[boardRow][boardCol];
 
-            if (pieceValue > 0) {
-                ALLEGRO_BITMAP *pieceSprite = whitePieceImages[pieceValue];
-                if (playerTurn == -1 && whiteFlippedImages[pieceValue] != NULL) {
-                    pieceSprite = whiteFlippedImages[pieceValue];
+            if (currentPiece.color == 1) {
+                ALLEGRO_BITMAP *pieceSprite = whitePieceImages[currentPiece.type];
+                if (game->playerTurn == -1 && whiteFlippedImages[currentPiece.type] != NULL) {
+                    pieceSprite = whiteFlippedImages[currentPiece.type];
                 }
 
                 if (pieceSprite != NULL) {
@@ -442,13 +523,12 @@ void drawPieces(ALLEGRO_FONT *gameFont, int playerTurn, int selectedRow, int sel
                 } else {
                     al_draw_filled_circle(squareX + 32, squareY + 32, 22, al_map_rgb(242, 230, 201));
                     al_draw_circle(squareX + 32, squareY + 32, 22, al_map_rgb(38, 26, 18), 2);
-                    al_draw_text(gameFont, al_map_rgb(38, 26, 18), squareX + 32, squareY + 28, ALLEGRO_ALIGN_CENTER, pieceLetters[pieceValue]);
+                    al_draw_text(gameFont, al_map_rgb(38, 26, 18), squareX + 32, squareY + 28, ALLEGRO_ALIGN_CENTER, pieceLetters[currentPiece.type]);
                 }
-            } else if (pieceValue < 0) {
-                int pieceType = -pieceValue;
-                ALLEGRO_BITMAP *pieceSprite = blackPieceImages[pieceType];
-                if (playerTurn == -1 && blackFlippedImages[pieceType] != NULL) {
-                    pieceSprite = blackFlippedImages[pieceType];
+            } else if (currentPiece.color == -1) {
+                ALLEGRO_BITMAP *pieceSprite = blackPieceImages[currentPiece.type];
+                if (game->playerTurn == -1 && blackFlippedImages[currentPiece.type] != NULL) {
+                    pieceSprite = blackFlippedImages[currentPiece.type];
                 }
 
                 if (pieceSprite != NULL) {
@@ -457,83 +537,205 @@ void drawPieces(ALLEGRO_FONT *gameFont, int playerTurn, int selectedRow, int sel
                 } else {
                     al_draw_filled_circle(squareX + 32, squareY + 32, 22, al_map_rgb(43, 40, 48));
                     al_draw_circle(squareX + 32, squareY + 32, 22, al_map_rgb(212, 155, 56), 2);
-                    al_draw_text(gameFont, al_map_rgb(212, 155, 56), squareX + 32, squareY + 28, ALLEGRO_ALIGN_CENTER, pieceLetters[pieceType]);
+                    al_draw_text(gameFont, al_map_rgb(212, 155, 56), squareX + 32, squareY + 28, ALLEGRO_ALIGN_CENTER, pieceLetters[currentPiece.type]);
                 }
             }
         }
     }
 }
 
-// checks if squares between start and target are empty
-bool isPathClear(int startRow, int startCol, int targetRow, int targetCol) {
+bool isPathClear(struct GameData *game, struct Square start, struct Square target) {
     int rowStep = 0;
     int colStep = 0;
-    if (targetRow > startRow) rowStep = 1;
-    if (targetRow < startRow) rowStep = -1;
-    if (targetCol > startCol) colStep = 1;
-    if (targetCol < startCol) colStep = -1;
+    if (target.row > start.row) rowStep = 1;
+    if (target.row < start.row) rowStep = -1;
+    if (target.col > start.col) colStep = 1;
+    if (target.col < start.col) colStep = -1;
 
-    int currentRow = startRow + rowStep;
-    int currentCol = startCol + colStep;
+    int currentRow = start.row + rowStep;
+    int currentCol = start.col + colStep;
 
-    while (currentRow != targetRow || currentCol != targetCol) {
-        if (chessBoard[currentRow][currentCol] != 0) return false;
+    while (currentRow != target.row || currentCol != target.col) {
+        if (game->board[currentRow][currentCol].type != 0) return false;
         currentRow += rowStep;
         currentCol += colStep;
     }
     return true;
 }
 
-bool isValidMove(int startRow, int startCol, int targetRow, int targetCol) {
-    int movingPiece = chessBoard[startRow][startCol];
-    int targetPiece = chessBoard[targetRow][targetCol];
-    int rowChange = targetRow - startRow;
-    int colChange = targetCol - startCol;
+bool isValidPieceMove(struct GameData *game, struct Square start, struct Square target) {
+    struct Piece movingPiece = game->board[start.row][start.col];
+    struct Piece targetPiece = game->board[target.row][target.col];
+    int rowChange = target.row - start.row;
+    int colChange = target.col - start.col;
     int rowDistance = abs(rowChange);
     int colDistance = abs(colChange);
 
-    // white pawn
-    if (movingPiece == 1) {
-        if (colChange == 0 && targetPiece == 0) {
-            if (rowChange == -1) return true;
-            if (startRow == 6 && rowChange == -2 && chessBoard[5][startCol] == 0) return true;
+    // Pawn
+    if (movingPiece.type == 1) {
+        int forwardDir = -movingPiece.color; // white moves -1, black moves +1
+
+        if (colChange == 0 && targetPiece.type == 0) {
+            if (rowChange == forwardDir) return true;
+            if (!movingPiece.hasMoved && rowChange == forwardDir * 2 && game->board[start.row + forwardDir][start.col].type == 0) {
+                return true;
+            }
         }
-        if (colDistance == 1 && rowChange == -1 && targetPiece < 0) return true;
-        return false;
-    }
-
-    // black pawn
-    if (movingPiece == -1) {
-        if (colChange == 0 && targetPiece == 0) {
-            if (rowChange == 1) return true;
-            if (startRow == 1 && rowChange == 2 && chessBoard[2][startCol] == 0) return true;
+        if (colDistance == 1 && rowChange == forwardDir) {
+            if (targetPiece.color == -movingPiece.color) return true;
+            if (target.row == game->enPassant.row && target.col == game->enPassant.col) return true;
         }
-        if (colDistance == 1 && rowChange == 1 && targetPiece > 0) return true;
         return false;
     }
 
-    int pieceType = abs(movingPiece);
-
-    if (pieceType == 2) { // rook
-        if (rowChange == 0 || colChange == 0) return isPathClear(startRow, startCol, targetRow, targetCol);
+    // Rook
+    if (movingPiece.type == 2) {
+        if (rowChange == 0 || colChange == 0) return isPathClear(game, start, target);
         return false;
     }
-    if (pieceType == 3) { // knight
+
+    // Knight
+    if (movingPiece.type == 3) {
         if ((rowDistance == 2 && colDistance == 1) || (rowDistance == 1 && colDistance == 2)) return true;
         return false;
     }
-    if (pieceType == 4) { // bishop
-        if (rowDistance == colDistance) return isPathClear(startRow, startCol, targetRow, targetCol);
-        return false;
-    }
-    if (pieceType == 5) { // queen
-        if (rowChange == 0 || colChange == 0 || rowDistance == colDistance) return isPathClear(startRow, startCol, targetRow, targetCol);
-        return false;
-    }
-    if (pieceType == 6) { // king
-        if (rowDistance <= 1 && colDistance <= 1) return true;
+
+    // Bishop
+    if (movingPiece.type == 4) {
+        if (rowDistance == colDistance) return isPathClear(game, start, target);
         return false;
     }
 
+    // Queen
+    if (movingPiece.type == 5) {
+        if (rowChange == 0 || colChange == 0 || rowDistance == colDistance) return isPathClear(game, start, target);
+        return false;
+    }
+
+    // King
+    if (movingPiece.type == 6) {
+        if (rowDistance <= 1 && colDistance <= 1) return true;
+
+        // Castling
+        if (!movingPiece.hasMoved && rowChange == 0 && colDistance == 2) {
+            if (target.col == 6) {
+                struct Piece rightRook = game->board[start.row][7];
+                if (rightRook.type == 2 && rightRook.color == movingPiece.color && !rightRook.hasMoved &&
+                    game->board[start.row][5].type == 0 && game->board[start.row][6].type == 0) {
+                    return true;
+                }
+            }
+            if (target.col == 2) {
+                struct Piece leftRook = game->board[start.row][0];
+                if (leftRook.type == 2 && leftRook.color == movingPiece.color && !leftRook.hasMoved &&
+                    game->board[start.row][1].type == 0 && game->board[start.row][2].type == 0 && game->board[start.row][3].type == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    return false;
+}
+
+bool isKingInCheck(struct GameData *game, int kingColor) {
+    struct Square kingPos = {-1, -1};
+
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 8; col++) {
+            if (game->board[row][col].type == 6 && game->board[row][col].color == kingColor) {
+                kingPos.row = row;
+                kingPos.col = col;
+            }
+        }
+    }
+
+    if (kingPos.row == -1) return true;
+
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 8; col++) {
+            if (game->board[row][col].color == -kingColor) {
+                struct Square attackerPos = {row, col};
+                if (isValidPieceMove(game, attackerPos, kingPos)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool isLegalMove(struct GameData *game, struct Square start, struct Square target) {
+    if (!isValidPieceMove(game, start, target)) return false;
+
+    struct Piece movingPiece = game->board[start.row][start.col];
+
+    // Cannot castle out of check or through an attacked square
+    if (movingPiece.type == 6 && abs(target.col - start.col) == 2) {
+        if (isKingInCheck(game, movingPiece.color)) return false;
+
+        int middleCol = (start.col + target.col) / 2;
+        game->board[start.row][middleCol] = movingPiece;
+        game->board[start.row][start.col].type = 0;
+        game->board[start.row][start.col].color = 0;
+
+        bool middleAttacked = isKingInCheck(game, movingPiece.color);
+
+        game->board[start.row][start.col] = movingPiece;
+        game->board[start.row][middleCol].type = 0;
+        game->board[start.row][middleCol].color = 0;
+
+        if (middleAttacked) return false;
+    }
+
+    // Temporarily test the move
+    struct Piece savedTarget = game->board[target.row][target.col];
+    struct Piece savedEnPassantPawn = {0, 0, false};
+    bool didEnPassant = false;
+
+    if (movingPiece.type == 1 && target.row == game->enPassant.row && target.col == game->enPassant.col) {
+        didEnPassant = true;
+        savedEnPassantPawn = game->board[start.row][target.col];
+        game->board[start.row][target.col].type = 0;
+        game->board[start.row][target.col].color = 0;
+    }
+
+    game->board[target.row][target.col] = movingPiece;
+    game->board[start.row][start.col].type = 0;
+    game->board[start.row][start.col].color = 0;
+
+    bool leavesKingInCheck = isKingInCheck(game, movingPiece.color);
+
+    // Undo temporary test move
+    game->board[start.row][start.col] = movingPiece;
+    game->board[target.row][target.col] = savedTarget;
+    if (didEnPassant) {
+        game->board[start.row][target.col] = savedEnPassantPawn;
+    }
+
+    return !leavesKingInCheck;
+}
+
+bool hasAnyLegalMoves(struct GameData *game, int playerColor) {
+    for (int startRow = 0; startRow < 8; startRow++) {
+        for (int startCol = 0; startCol < 8; startCol++) {
+            if (game->board[startRow][startCol].color == playerColor) {
+                struct Square start = {startRow, startCol};
+
+                for (int targetRow = 0; targetRow < 8; targetRow++) {
+                    for (int targetCol = 0; targetCol < 8; targetCol++) {
+                        if (game->board[targetRow][targetCol].color == playerColor) {
+                            continue;
+                        }
+                        struct Square target = {targetRow, targetCol};
+                        if (isLegalMove(game, start, target)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
     return false;
 }
