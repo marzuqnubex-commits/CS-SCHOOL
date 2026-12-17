@@ -6,6 +6,8 @@
 #include <allegro5/allegro_font.h>
 #include <allegro5/allegro_ttf.h>
 #include <allegro5/allegro_image.h>
+#include <allegro5/allegro_audio.h>
+#include <allegro5/allegro_acodec.h>
 
 const int SCREEN_WIDTH = 800;
 const int SCREEN_HEIGHT = 600;
@@ -13,37 +15,47 @@ const int SQUARE_SIZE = 64;
 const int BOARD_START_X = 144;
 const int BOARD_START_Y = 44;
 
-// Structs to organize game data cleanly
+// Represents a single row and column position on the board
 struct Square {
     int row;
     int col;
 };
 
+// Represents one chess piece sitting on a square
 struct Piece {
     int type;       // 0=empty, 1=pawn, 2=rook, 3=knight, 4=bishop, 5=queen, 6=king
     int color;      // 0=none, 1=white, -1=black
-    bool hasMoved;  // used for pawn double-step and castling
+    bool hasMoved;  // used for pawn 2-square start and castling
 };
 
+// Stores all main data for the current game session
 struct GameData {
     struct Piece board[8][8];
-    int playerTurn;         // 1 = white, -1 = black
-    int gameState;          // 0 = menu, 1 = playing, 2 = rules
-    int winner;             // 0 = playing, 1 = white, -1 = black, 2 = draw
-    struct Square selected; // currently clicked square (-1, -1 if none)
-    struct Square enPassant;// square behind a pawn that just jumped 2 spaces
+    int playerTurn;          // 1 = white, -1 = black
+    int gameState;           // 0 = menu, 1 = playing, 2 = rules
+    int winner;              // 0 = playing, 1 = white wins, -1 = black wins, 2 = draw
+    struct Square selected;  // currently clicked square (-1, -1 if none)
+    struct Square enPassant; // empty square behind a pawn that just jumped 2 spaces
 };
 
+// Image arrays for normal view (White's turn) and flipped view (Black's turn)
 ALLEGRO_BITMAP *whitePieceImages[7];
 ALLEGRO_BITMAP *blackPieceImages[7];
 ALLEGRO_BITMAP *whiteFlippedImages[7];
 ALLEGRO_BITMAP *blackFlippedImages[7];
+
+// Sound effect pointers
+ALLEGRO_SAMPLE *moveSound = NULL;
+ALLEGRO_SAMPLE *captureSound = NULL;
+ALLEGRO_SAMPLE *checkSound = NULL;
 
 void resetBoard(struct GameData *game);
 void saveGame(struct GameData *game);
 bool loadGame(struct GameData *game);
 void loadPieceImages();
 void destroyPieceImages();
+void loadSounds();
+void destroySounds();
 void drawMenu(int menuSelection, ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont);
 void drawRules(ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont);
 void drawAncientBoard();
@@ -54,6 +66,7 @@ bool isKingInCheck(struct GameData *game, int kingColor);
 bool isLegalMove(struct GameData *game, struct Square start, struct Square target);
 bool hasAnyLegalMoves(struct GameData *game, int playerColor);
 
+// Main function: starts Allegro, runs the game loop, handles input, and cleans up memory
 int main() {
     al_init();
     al_install_keyboard();
@@ -62,6 +75,9 @@ int main() {
     al_init_font_addon();
     al_init_ttf_addon();
     al_init_image_addon();
+    al_install_audio();
+    al_init_acodec_addon();
+    al_reserve_samples(4); // allows up to 4 sound effects to play at once
 
     ALLEGRO_DISPLAY *display = al_create_display(SCREEN_WIDTH, SCREEN_HEIGHT);
     ALLEGRO_FONT *gameFont = al_create_builtin_font();
@@ -69,6 +85,7 @@ int main() {
     if (titleFont == NULL) titleFont = gameFont;
 
     loadPieceImages();
+    loadSounds();
 
     ALLEGRO_KEYBOARD_STATE keyboardState;
     ALLEGRO_MOUSE_STATE mouseState;
@@ -99,7 +116,6 @@ int main() {
                 keyPressed = true;
             }
         } else if (game.gameState == 0) {
-            // Keyboard menu navigation
             if (al_key_down(&keyboardState, ALLEGRO_KEY_UP) || al_key_down(&keyboardState, ALLEGRO_KEY_W)) {
                 if (!keyPressed) {
                     menuSelection--;
@@ -131,7 +147,6 @@ int main() {
                 keyPressed = false;
             }
 
-            // Mouse hover and click on menu buttons
             if (mouseState.x >= 275 && mouseState.x <= 525) {
                 if (mouseState.y >= 210 && mouseState.y <= 260) menuSelection = 0;
                 if (mouseState.y >= 285 && mouseState.y <= 335) menuSelection = 1;
@@ -158,7 +173,6 @@ int main() {
                 mouseClicked = false;
             }
         } else if (game.gameState == 1) {
-            // Save game with S key
             if (al_key_down(&keyboardState, ALLEGRO_KEY_S)) {
                 if (!keyPressed) {
                     saveGame(&game);
@@ -169,7 +183,6 @@ int main() {
                 keyPressed = false;
             }
 
-            // Board clicks
             if (game.winner == 0 && (mouseState.buttons & 1)) {
                 if (!mouseClicked) {
                     if (mouseState.x >= BOARD_START_X && mouseState.x < BOARD_START_X + 512 &&
@@ -197,6 +210,10 @@ int main() {
                                 game.selected = clicked;
                             } else if (isLegalMove(&game, game.selected, clicked)) {
                                 struct Piece movingPiece = game.board[game.selected.row][game.selected.col];
+
+                                // Check if this move captures an enemy piece (normal or en passant)
+                                bool isCapture = (game.board[clicked.row][clicked.col].type != 0) ||
+                                                 (movingPiece.type == 1 && clicked.row == game.enPassant.row && clicked.col == game.enPassant.col);
 
                                 // En passant capture removes the pawn beside us
                                 if (movingPiece.type == 1 && clicked.row == game.enPassant.row && clicked.col == game.enPassant.col) {
@@ -245,6 +262,15 @@ int main() {
                                 game.selected.row = -1;
                                 game.selected.col = -1;
 
+                                // Play the matching sound effect
+                                if (isKingInCheck(&game, game.playerTurn)) {
+                                    if (checkSound != NULL) al_play_sample(checkSound, 1.0, 0.0, 1.0, ALLEGRO_PLAYMODE_ONCE, NULL);
+                                } else if (isCapture) {
+                                    if (captureSound != NULL) al_play_sample(captureSound, 1.0, 0.0, 1.0, ALLEGRO_PLAYMODE_ONCE, NULL);
+                                } else {
+                                    if (moveSound != NULL) al_play_sample(moveSound, 1.0, 0.0, 1.0, ALLEGRO_PLAYMODE_ONCE, NULL);
+                                }
+
                                 // Check for checkmate or stalemate
                                 if (!hasAnyLegalMoves(&game, game.playerTurn)) {
                                     if (isKingInCheck(&game, game.playerTurn)) {
@@ -265,7 +291,6 @@ int main() {
             keyPressed = false;
         }
 
-        // Drawing
         if (game.gameState == 0) {
             drawMenu(menuSelection, gameFont, titleFont);
         } else if (game.gameState == 1) {
@@ -305,6 +330,7 @@ int main() {
         al_rest(1.0 / 60.0);
     }
 
+    destroySounds();
     destroyPieceImages();
     if (titleFont != gameFont) al_destroy_font(titleFont);
     al_destroy_font(gameFont);
@@ -313,6 +339,7 @@ int main() {
     return 0;
 }
 
+// Resets all pieces to starting chess positions and clears game flags
 void resetBoard(struct GameData *game) {
     int backRow[8] = {2, 3, 4, 5, 6, 4, 3, 2};
 
@@ -346,6 +373,7 @@ void resetBoard(struct GameData *game) {
     game->enPassant.col = -1;
 }
 
+// Saves turn, winner, en passant square, and every piece struct to savegame.txt
 void saveGame(struct GameData *game) {
     FILE *saveFile = fopen("savegame.txt", "w");
     if (saveFile != NULL) {
@@ -362,6 +390,7 @@ void saveGame(struct GameData *game) {
     }
 }
 
+// Loads a saved game from savegame.txt; returns false if the file does not exist
 bool loadGame(struct GameData *game) {
     FILE *saveFile = fopen("savegame.txt", "r");
     if (saveFile == NULL) return false;
@@ -382,6 +411,7 @@ bool loadGame(struct GameData *game) {
     return true;
 }
 
+// Loads normal and flipped PNG sprite images for all White and Black pieces
 void loadPieceImages() {
     whitePieceImages[1] = al_load_bitmap("w_pawn_flip.png");
     whitePieceImages[2] = al_load_bitmap("w_rook_flip.png");
@@ -412,6 +442,7 @@ void loadPieceImages() {
     blackFlippedImages[6] = al_load_bitmap("b_king_flip.png");
 }
 
+// Frees all loaded piece images from memory when closing the game
 void destroyPieceImages() {
     for (int index = 1; index <= 6; index++) {
         if (whitePieceImages[index] != NULL) al_destroy_bitmap(whitePieceImages[index]);
@@ -421,6 +452,21 @@ void destroyPieceImages() {
     }
 }
 
+// Loads the WAV sound effects for moving, capturing, and check
+void loadSounds() {
+    moveSound = al_load_sample("move.wav");
+    captureSound = al_load_sample("capture.wav");
+    checkSound = al_load_sample("check.wav");
+}
+
+// Frees all loaded sound effects from memory when closing the game
+void destroySounds() {
+    if (moveSound != NULL) al_destroy_sample(moveSound);
+    if (captureSound != NULL) al_destroy_sample(captureSound);
+    if (checkSound != NULL) al_destroy_sample(checkSound);
+}
+
+// Draws the main menu title and highlights the currently selected button
 void drawMenu(int menuSelection, ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont) {
     al_clear_to_color(al_map_rgb(24, 18, 14));
     al_draw_rectangle(40, 40, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 40, al_map_rgb(200, 160, 60), 4);
@@ -440,6 +486,7 @@ void drawMenu(int menuSelection, ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont
     }
 }
 
+// Draws the rules screen listing the goal, controls, and how each piece moves
 void drawRules(ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont) {
     al_clear_to_color(al_map_rgb(24, 18, 14));
     al_draw_rectangle(40, 40, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 40, al_map_rgb(200, 160, 60), 4);
@@ -455,6 +502,7 @@ void drawRules(ALLEGRO_FONT *gameFont, ALLEGRO_FONT *titleFont) {
     al_draw_text(gameFont, al_map_rgb(200, 160, 60), SCREEN_WIDTH / 2, 500, ALLEGRO_ALIGN_CENTER, "Press ESC to go back");
 }
 
+// Draws the stone border, gold trim, and 64 alternating squares of the board
 void drawAncientBoard() {
     int boardRight = BOARD_START_X + 512;
     int boardBottom = BOARD_START_Y + 512;
@@ -489,6 +537,7 @@ void drawAncientBoard() {
     }
 }
 
+// Draws all pieces onto the board and flips the perspective on Black's turn
 void drawPieces(struct GameData *game, ALLEGRO_FONT *gameFont) {
     char pieceLetters[7][2] = {"", "P", "R", "N", "B", "Q", "K"};
 
@@ -544,6 +593,7 @@ void drawPieces(struct GameData *game, ALLEGRO_FONT *gameFont) {
     }
 }
 
+// Walks between start and target squares and returns false if any piece blocks the path
 bool isPathClear(struct GameData *game, struct Square start, struct Square target) {
     int rowStep = 0;
     int colStep = 0;
@@ -563,6 +613,7 @@ bool isPathClear(struct GameData *game, struct Square start, struct Square targe
     return true;
 }
 
+// Checks if moving a piece from start to target matches that piece's movement rules
 bool isValidPieceMove(struct GameData *game, struct Square start, struct Square target) {
     struct Piece movingPiece = game->board[start.row][start.col];
     struct Piece targetPiece = game->board[target.row][target.col];
@@ -571,7 +622,7 @@ bool isValidPieceMove(struct GameData *game, struct Square start, struct Square 
     int rowDistance = abs(rowChange);
     int colDistance = abs(colChange);
 
-    // Pawn
+    // Pawn rules (including en passant)
     if (movingPiece.type == 1) {
         int forwardDir = -movingPiece.color; // white moves -1, black moves +1
 
@@ -588,35 +639,34 @@ bool isValidPieceMove(struct GameData *game, struct Square start, struct Square 
         return false;
     }
 
-    // Rook
+    // Rook rules (straight lines)
     if (movingPiece.type == 2) {
         if (rowChange == 0 || colChange == 0) return isPathClear(game, start, target);
         return false;
     }
 
-    // Knight
+    // Knight rules (L-shape jump)
     if (movingPiece.type == 3) {
         if ((rowDistance == 2 && colDistance == 1) || (rowDistance == 1 && colDistance == 2)) return true;
         return false;
     }
 
-    // Bishop
+    // Bishop rules (diagonals)
     if (movingPiece.type == 4) {
         if (rowDistance == colDistance) return isPathClear(game, start, target);
         return false;
     }
 
-    // Queen
+    // Queen rules (straight or diagonal)
     if (movingPiece.type == 5) {
         if (rowChange == 0 || colChange == 0 || rowDistance == colDistance) return isPathClear(game, start, target);
         return false;
     }
 
-    // King
+    // King rules (1 square any direction, or 2 sideways to castle)
     if (movingPiece.type == 6) {
         if (rowDistance <= 1 && colDistance <= 1) return true;
 
-        // Castling
         if (!movingPiece.hasMoved && rowChange == 0 && colDistance == 2) {
             if (target.col == 6) {
                 struct Piece rightRook = game->board[start.row][7];
@@ -639,6 +689,7 @@ bool isValidPieceMove(struct GameData *game, struct Square start, struct Square 
     return false;
 }
 
+// Finds kingColor's king and checks if any enemy piece can attack its square
 bool isKingInCheck(struct GameData *game, int kingColor) {
     struct Square kingPos = {-1, -1};
 
@@ -666,6 +717,7 @@ bool isKingInCheck(struct GameData *game, int kingColor) {
     return false;
 }
 
+// Checks if a move is valid AND does not leave the player's own king in check
 bool isLegalMove(struct GameData *game, struct Square start, struct Square target) {
     if (!isValidPieceMove(game, start, target)) return false;
 
@@ -689,7 +741,7 @@ bool isLegalMove(struct GameData *game, struct Square start, struct Square targe
         if (middleAttacked) return false;
     }
 
-    // Temporarily test the move
+    // Temporarily test the move on the board
     struct Piece savedTarget = game->board[target.row][target.col];
     struct Piece savedEnPassantPawn = {0, 0, false};
     bool didEnPassant = false;
@@ -707,7 +759,7 @@ bool isLegalMove(struct GameData *game, struct Square start, struct Square targe
 
     bool leavesKingInCheck = isKingInCheck(game, movingPiece.color);
 
-    // Undo temporary test move
+    // Undo the temporary test move
     game->board[start.row][start.col] = movingPiece;
     game->board[target.row][target.col] = savedTarget;
     if (didEnPassant) {
@@ -717,6 +769,7 @@ bool isLegalMove(struct GameData *game, struct Square start, struct Square targe
     return !leavesKingInCheck;
 }
 
+// Tests every possible move to see if playerColor has at least one legal move left
 bool hasAnyLegalMoves(struct GameData *game, int playerColor) {
     for (int startRow = 0; startRow < 8; startRow++) {
         for (int startCol = 0; startCol < 8; startCol++) {
