@@ -591,6 +591,39 @@ void drawPieces(struct GameData *game, ALLEGRO_FONT *gameFont) {
             }
         }
     }
+    // Highlight all legal destination squares for the selected piece
+if (game->selected.row != -1) {
+    for (int targetRow = 0; targetRow < 8; targetRow++) {
+        for (int targetCol = 0; targetCol < 8; targetCol++) {
+            // Skip squares with your own pieces
+            if (game->board[targetRow][targetCol].color == game->playerTurn) {
+                continue;
+            }
+
+            struct Square target = {targetRow, targetCol};
+            if (isLegalMove(game, game->selected, target)) {
+                // Convert board coordinates to screen coordinates (handle board flip)
+                int drawRow = (game->playerTurn == -1) ? (7 - targetRow) : targetRow;
+                int drawCol = (game->playerTurn == -1) ? (7 - targetCol) : targetCol;
+
+                int hintX = BOARD_START_X + (drawCol * SQUARE_SIZE);
+                int hintY = BOARD_START_Y + (drawRow * SQUARE_SIZE);
+
+                // If it's a capture (enemy piece or en passant), draw a red ring
+                bool isCapture = (game->board[targetRow][targetCol].color == -game->playerTurn) ||
+                                 (game->board[game->selected.row][game->selected.col].type == 1 &&
+                                  targetRow == game->enPassant.row && targetCol == game->enPassant.col);
+
+                if (isCapture) {
+                    al_draw_circle(hintX + 32, hintY + 32, 26, al_map_rgb(220, 70, 60), 3);
+                } else {
+                    // Empty square: draw a small green/gold dot in the center
+                    al_draw_filled_circle(hintX + 32, hintY + 32, 8, al_map_rgb(90, 200, 120));
+                }
+            }
+        }
+    }
+}
 }
 
 // Walks between start and target squares and returns false if any piece blocks the path
